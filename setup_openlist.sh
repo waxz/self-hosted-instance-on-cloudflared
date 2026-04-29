@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # --- Dependency Import & Environment Setup ---
-source /bin/bash_utils.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/bash_utils.sh"
+source "$SCRIPT_DIR/rclone_store.sh"
 VARFILE="/opt/config/.vars"
 
 # Extract all environment variables from the helper function
@@ -12,12 +14,13 @@ while IFS='=' read -r k v; do
 done < <(extract_all_env)
 
 # Validate essential environment variables
-for var in JSONBINKEY JSONBINURL JSONBINOPENLISTDATAPATH JSONBINOPENLISTPATH FILEN_EMAIL FILEN_PASSWORD; do
+for var in JSONBINKEY JSONBINURL OPENLISTRCLONEPATH FILEN_EMAIL FILEN_PASSWORD; do
+    echo "Checking $var..."
     if [ -z "${!var}" ]; then
         echo "❌ Error: $var is not set in $VARFILE."
         exit 1
     fi
-done
+ done
 
 # ------------------ Configuration ------------------
 PORT=5244
@@ -33,41 +36,32 @@ RCLONE_R2_2_LOG="/tmp/rclone-$RCLONE_R2_2_PORT.log"
 
 WAIT_TIMEOUT=60
 
-OUTPUTFILE="/tmp/openlist_archive.tar.gz"
 CONFIGPATH="/tmp/openlist_data"
-mkdir -p $CONFIGPATH
-echo OUTPUTFILE $OUTPUTFILE
-# if [ -f "$OUTPUTFILE" ] ; then rm $OUTPUTFILE; fi
+mkdir -p "$CONFIGPATH"
 
-echo "=== 1. Downloading OpenList Data from JSONBIN ==="
-if [ ! -f $OUTPUTFILE ] ; then
-  echo "$OUTPUTFILE does not exist, downloading..."
-  curl "$JSONBINURL/$JSONBINOPENLISTDATAPATH/?key=$JSONBINKEY" -o $OUTPUTFILE
+echo "=== 1. Restoring OpenList data from rclone remote ==="
+rclone_require
+rclone_prepare_remote_dir "$OPENLISTRCLONEPATH"
+rclone_restore_from_remote "$OPENLISTRCLONEPATH" "$CONFIGPATH/data"
+
+if [ ! -d "$CONFIGPATH/data" ] || [ -z "$(ls -A "$CONFIGPATH/data" 2>/dev/null)" ]; then
+    echo "Remote store is empty, initializing new openlist config"
+    mkdir -p "$CONFIGPATH/data"
+    cd "$CONFIGPATH" && openlist admin set "$JSONBINKEY"
 fi
-
-tarvalid=$(tar -tf $OUTPUTFILE &> /dev/null; echo $?)
-if [ "$tarvalid" -eq "0" ]; then 
-  echo "$OUTPUTFILE is valid, extracting..." 
-  echo "Extracting to $CONFIGPATH"
-  tar -xzvf $OUTPUTFILE -C $CONFIGPATH
-  
-else
- echo "$OUTPUTFILE is not valid, initializing new openlist config"
- cd $CONFIGPATH && openlist admin set $JSONBINKEY
-fi
-
-
 
 echo "=== 2. Setting up OpenList Configuration ==="
 
 kill_program "openlist server"
 # openlist admin set "$JSONBINKEY" --data /tmp/openlist_data/data
 
-cat $CONFIGPATH/data/config.json | jq  '.log.name="/tmp/.openlist/log.log"' |sponge $CONFIGPATH/data/config.json
-if [ -d "$CONFIGPATH/data/log" ] ; then echo "removing log file" ;rm -r "$CONFIGPATH/data/log"; fi
+cat "$CONFIGPATH/data/config.json" | jq '.log.name="/tmp/.openlist/log.log"' | sponge "$CONFIGPATH/data/config.json"
+if [ -d "$CONFIGPATH/data/log" ]; then
+    echo "removing log directory"
+    rm -rf "$CONFIGPATH/data/log"
+fi
 
-tar -czvf $OUTPUTFILE $CONFIGPATH/data/
-curl "$JSONBINURL/$JSONBINOPENLISTDATAPATH/?key=$JSONBINKEY" --data-binary @$OUTPUTFILE
+rclone_sync_remote "$CONFIGPATH/data" "$OPENLISTRCLONEPATH"
 
 nohup setsid bash -c "cd $CONFIGPATH && openlist server" >"$OPENLIST_LOG" 2>&1 &
 sleep 3
@@ -84,16 +78,9 @@ nohup setsid bash -c "rclone serve webdav  --htpasswd /opt/config/htpasswd  --ad
 sleep 3
 # --- 5. Start Cloudflared Tunnel ---
 echo "=== 4. Starting cloudflared tunnel for OpenList and Filen ==="
-/bin/setup_cftunnel.sh "$PORT"
-
-
-
-# --- 6. Wait for Public URL ---
-echo "=== 6. Waiting up to $WAIT_TIMEOUT seconds for cloudflared public URL..."
 PUBLIC_URL=""
 
-PUBLIC_URL=$(grep -Eo 'https?://[A-Za-z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" | head -n1 || true)
-
+create_cf_tunnel  $PORT PUBLIC_URL
 if [ -z "$PUBLIC_URL" ]; then
     echo "❌ Failed to detect public URL. Check log: $CLOUDFLARED_LOG"
     exit 1
@@ -101,7 +88,7 @@ fi
 
 echo "✅ Detected public URL: $PUBLIC_URL"
 
-# --- 8. Final Output & JSON Update ---
+# --- 8. Final Output & Rclone URL update ---
 echo
 echo "=== Setup complete ==="
 echo "Expose Local:    127.0.0.1:$PORT"
@@ -112,10 +99,9 @@ echo "$JSONBINURL/$JSONBINOPENLISTPATH/?key=$JSONBINKEY&q=url" "-->" "$PUBLIC_UR
 echo "$JSONBINURL/$JSONBINOPENLISTPATH/?key=$JSONBINKEY&r=1"
 
 curl -s "$JSONBINURL/$JSONBINOPENLISTPATH/?key=$JSONBINKEY&q=url" -d "$PUBLIC_URL"
-echo "" # Newline for clean exit
+echo ""
 while true; do
-inotifywait -e modify,create,delete -r $CONFIGPATH/data && \
-cd $CONFIGPATH && tar -czvf $OUTPUTFILE ./data/ && \
-curl "$JSONBINURL/$JSONBINOPENLISTDATAPATH/?key=$JSONBINKEY" --data-binary @$OUTPUTFILE && \
-echo "✅ Openlist data updated to JSONBIN." && sleep 10
+    inotifywait -e modify,create,delete -r "$CONFIGPATH/data" && \
+    rclone_sync_remote "$CONFIGPATH/data" "$OPENLISTRCLONEPATH" && \
+    echo "✅ Openlist data updated to remote store." && sleep 10
 done

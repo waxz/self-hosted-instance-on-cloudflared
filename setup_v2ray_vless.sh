@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- Environment Setup ---
-source /bin/bash_utils.sh
+# --- Dependency Import & Environment Setup ---
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/bash_utils.sh"
+source "$SCRIPT_DIR/rclone_store.sh"
 VARFILE="/opt/config/.vars"
+
 
 # Extract all environment variables
 while IFS='=' read -r k v; do
@@ -72,7 +75,8 @@ echo "✅ Port $PORT is free."
 if [ "$V2_INSTALLED" = false ]; then
     echo "=== Installing Xray-core ==="
     apt update -y && apt install -y curl jq uuid-runtime || true
-    bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)
+    # bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)
+    bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
     V2RAY_CMD="xray"
 fi
 
@@ -160,24 +164,16 @@ echo "✅ Listening on 127.0.0.1:$PORT"
 
 # --- 7. Start Cloudflared ---
 echo "=== Starting cloudflared ==="
-/bin/setup_cftunnel.sh "$PORT"
 
-# --- 8. Get URL ---
-echo "Waiting for URL..."
 PUBLIC_URL=""
-for i in {1..30}; do
-    PUBLIC_URL=$(grep -Eo 'https?://[A-Za-z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" | head -n1 || true)
-    [ -n "$PUBLIC_URL" ] && break
-    sleep 1
-done
 
+create_cf_tunnel  $PORT PUBLIC_URL
 if [ -z "$PUBLIC_URL" ]; then
-    echo "❌ No URL found"
-    tail -n 20 "$CLOUDFLARED_LOG"
+    echo "❌ Failed to detect public URL. Check log: $CLOUDFLARED_LOG"
     exit 1
 fi
 
-echo "✅ URL: $PUBLIC_URL"
+echo "✅ Detected public URL: $PUBLIC_URL"
 PUBLIC_HOST=$(echo "$PUBLIC_URL" | sed -E 's#^https?://([^/:]+).*#\1#')
 
 # --- 9. Update Host & Restart ---

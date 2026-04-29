@@ -249,47 +249,124 @@ nohup_run(){
   local cmd=$2
   nohup bash -c "$cmd" > "$logfile" 2>&1 &
 }
-cf_tunnel(){
-  if [[  $# -lt 2 ]];then
-    echo "usage: cf_tunnel output_var port"
-    return
-  fi
-
-  echo "First arg: $1"
-  local output_var=$1
-  local port=$2
-
-  echo "The rest: $all_after_second"
-  local all_after_second="${@:3}"
 
 
-
-  local CLOUDFLARED_LOG="/tmp/cf-$port.log"
-  echo cloudflared tunnel --url localhost:$port $all_after_second --logfile $CLOUDFLARED_LOG
-  ps_kill "cloudflared tunnel --url localhost:$port"
-  if [[ -f "$CLOUDFLARED_LOG" ]] ; then rm $CLOUDFLARED_LOG || true;fi
-  nohup_run "/dev/null" "cloudflared tunnel --url localhost:$port $all_after_second --logfile $CLOUDFLARED_LOG"
-
-
-
-  WAIT_TIMEOUT=60
-  #echo "Waiting up to $WAIT_TIMEOUT seconds for cloudflared public URL in $CLOUDFLARED_LOG"
-  #exit 0
-  END_TIME=$(( $(date +%s) + WAIT_TIMEOUT ))
-  PUBLIC_URL=""
-
-  while [ "$(date +%s)" -le "$END_TIME" ]; do
-    if [[ ! -f $CLOUDFLARED_LOG ]];then
-      echo "Cannot find $CLOUDFLARED_LOG"
-      sleep 1
-    else
-      # Regex matches standard TryCloudflare URLs
-      PUBLIC_URL=$(grep -Eo 'https?://[A-Za-z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" | head -n1 || true)
-      if [ -n "$PUBLIC_URL" ]; then break; fi
-      sleep 1 
+find_cf_url(){
+    if [[ $# -lt 2 ]]; then
+        echo "Usage: $0 CLOUDFLARED_LOG return_var"
+        return 0
     fi 
 
-  done
-  echo $PUBLIC_URL
-  eval "$output_var='$PUBLIC_URL'"
+    CLOUDFLARED_LOG=$1
+    return_var=$2
+
+    if [[ ! -f $CLOUDFLARED_LOG ]];then
+        echo "Cannot find $CLOUDFLARED_LOG"
+        return 0
+    fi 
+
+    WAIT_TIMEOUT=60
+    #echo "Waiting up to $WAIT_TIMEOUT seconds for cloudflared public URL in $CLOUDFLARED_LOG"
+    #exit 0
+    END_TIME=$(( $(date +%s) + WAIT_TIMEOUT ))
+    PUBLIC_URL=""
+
+    while [ "$(date +%s)" -le "$END_TIME" ]; do
+        # Regex matches standard TryCloudflare URLs
+        PUBLIC_URL=$(grep -Eo 'https?://[A-Za-z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" | head -n1 || true)
+        if [ -n "$PUBLIC_URL" ]; then break; fi
+        sleep 1
+    done
+    echo $PUBLIC_URL
+    
+    # --- 7. Connectivity Verification ---
+    echo "=== Verifying external connectivity ==="
+    # Wait a few seconds for DNS propagation/tunnel registration
+    sleep 4 
+
+    HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$PUBLIC_URL" || true)
+
+    if [[ "$HTTP_CODE" =~ ^2|3|4 ]]; then
+        echo "✅ Cloudflared tunnel is reachable: HTTP $HTTP_CODE"
+    else
+        echo "⚠️  Cloudflared tunnel status: HTTP $HTTP_CODE"
+        echo "    (If 000, the tunnel process might have died or is blocked by firewall)"
+    fi
+
+
+    eval "$2='$PUBLIC_URL'"
+}
+
+create_cf_tunnel(){
+
+    if [[ $# -lt 2 ]]; then
+        echo "Usage: $0 port return_var"
+        return 0
+    fi 
+    PORT=$1
+    return_var=$2
+    CLOUDFLARED_LOG="/tmp/cloudflared-tunnel-$PORT.log"
+    WAIT_TIMEOUT=60
+
+
+    if command -v cloudflared >/dev/null 2>&1; then
+        echo "✅ cloudflared is installed."
+        CLOUDFLARED_INSTALLED=true
+    else
+        echo "⚠️ cloudflared not found. Will install."
+        echo "=== Installing cloudflared ==="
+        # gh_install cloudflare/cloudflared cloudflared-linux-amd64 /tmp/cloudflared && chmod +x /tmp/cloudflared
+        # cp /tmp/cloudflared $DIR/
+    fi
+
+
+    # --- 2. Cleanup & Port Release ---
+    echo "⚠️Cleanup & Port Release"
+    kill_program "cloudflared tunnel --url "http://127.0.0.1:$PORT""
+    # --- 3. Install Dependencies (if missing) ---
+
+    if ss -ltnp | grep -q "127.0.0.1:$PORT\\b"; then
+        echo "✅ 127.0.0.1:$PORT is healthy"
+    else
+        echo "❌ 127.0.0.1:$PORT is unhealthy"
+    fi
+
+    # --- 5. Start Cloudflared Tunnel ---
+    echo "=== Starting cloudflared tunnel ==="
+    mkdir -p "$(dirname "$CLOUDFLARED_LOG")"
+    : > "$CLOUDFLARED_LOG"
+
+    # 1. NO_PROXY: Ensures connection to localhost doesn't go through environment proxies.
+    # 2. setsid: Detaches process from shell.
+    # 3. url "http://127.0.0.1": Explicitly forces IPv4 HTTP connection (fixes connection refused errors).
+    # 4. --no-autoupdate: Prevents process restart/PID changes during startup.
+    env NO_PROXY="localhost,127.0.0.1" \
+    nohup setsid cloudflared tunnel \
+        --url "http://127.0.0.1:$PORT" \
+        --no-autoupdate \
+        --logfile "$CLOUDFLARED_LOG" \
+        > /dev/null 2>&1 &
+
+    CF_PID=$!
+    disown $CF_PID # Remove from jobs list
+
+    sleep 1
+
+
+    # --- 6. Wait for Public URL ---
+    echo "Waiting up to $WAIT_TIMEOUT seconds for cloudflared public URL..."
+    find_cf_url $CLOUDFLARED_LOG PUBLIC_URL
+
+    eval "$2='$PUBLIC_URL'"
+
+
+    # --- 8. Final Output & JSON Update ---
+    echo
+    echo "=== Setup complete ==="
+    echo "Exposed Local:    127.0.0.1:$PORT"
+    echo "Public URL:    $PUBLIC_URL"
+    echo "Log File:      $CLOUDFLARED_LOG"
+    echo "" # Newline for clean exit
+
+
 }

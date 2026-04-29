@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # --- Environment Setup ---
-source /bin/bash_utils.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/bash_utils.sh"
+source "$SCRIPT_DIR/rclone_store.sh"
 VARFILE="/opt/config/.vars"
 
 # Extract all environment variables
@@ -17,7 +19,7 @@ for var in JSONBINKEY JSONBINURL JSONBINOPENWEBUIPATH OPENWEBUIRCLONEPATH; do
         echo "❌ Error: $var is not set in $VARFILE."
         exit 1
     fi
-done
+ done
 
 # ------------------ Configuration ------------------
 PORT=38071
@@ -58,133 +60,57 @@ echo "=== 3. Starting cloudflared tunnel ==="
 echo "=== 4. Waiting up to $WAIT_TIMEOUT seconds for cloudflared public URL..."
 ELAPSED=0
 PUBLIC_URL=""
-while [ $ELAPSED -lt $WAIT_TIMEOUT ]; do
-    PUBLIC_URL=$(grep -Eo 'https?://[A-Za-z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" 2>/dev/null | head -n1 || true)
-    [ -n "$PUBLIC_URL" ] && break
-    sleep 1
-    ELAPSED=$((ELAPSED + 1))
-done
-
+create_cf_tunnel  $PORT PUBLIC_URL
 if [ -z "$PUBLIC_URL" ]; then
     echo "❌ Failed to detect public URL. Check log: $CLOUDFLARED_LOG"
     exit 1
 fi
 
+
+
+
 echo "✅ Detected public URL: $PUBLIC_URL"
 
-# --- 5. Mount Open-webui data ---
-echo "=== 5. Mounting Open-webui data from rclone remote ==="
+# --- 5. Restore Open-webui data from rclone remote ---
+echo "=== 5. Restoring Open-webui data from rclone remote ==="
 mkdir -p "$CONFIGPATH/data" /tmp/.rclone_cache
 
-# Unmount if already mounted
-fusermount -u "$CONFIGPATH/data" 2>/dev/null || umount "$CONFIGPATH/data" 2>/dev/null || true
+rclone_require
+rclone_prepare_remote_dir "$OPENWEBUIRCLONEPATH"
+rclone_restore_from_remote "$OPENWEBUIRCLONEPATH" "$CONFIGPATH/data"
 
-#rclone mount "$OPENWEBUIRCLONEPATH" "$CONFIGPATH/data" \
-#    --cache-dir /tmp/.rclone_cache \
-#    --vfs-cache-mode full \
-#    --vfs-write-back 5s \
-#    --vfs-cache-max-age 24h \
-#    --allow-non-empty \
-#    --daemon
-
-RCLONE_MOUNT=1
-
-    sync_to_cloud() {
-        echo "⬆️ Syncing data to Cloud..."
-        rclone sync "$CONFIGPATH/data" "$OPENWEBUIRCLONEPATH" \
-            --transfers 4 \
-            --create-empty-src-dirs \
-            --exclude "*.log" \
-            --exclude "*.tmp" \
-            --exclude "*.pid"
-        echo "✅ Sync complete at $(date)"
-    }
-
-if [ -z "$RCLONE_MOUNT" ]; then
-rclone mount "$OPENWEBUIRCLONEPATH" "$CONFIGPATH/data" \
-    --exclude "$CONFIGPATH/data/cache/**"
-    --cache-dir /tmp/.rclone_cache \
-    --vfs-cache-mode full \
-    --vfs-cache-max-age 168h \
-    --vfs-cache-max-size 10G \
-    --vfs-write-back 30s \
-    --vfs-read-chunk-size 128M \
-    --vfs-read-chunk-size-limit 2G \
-    --buffer-size 64M \
-    --dir-cache-time 24h \
-    --poll-interval 15m \
-    --vfs-fast-fingerprint \
-    --allow-non-empty \
-    --daemon
-else
-
-# --- Check for inotifywait ---
-    if ! command -v inotifywait >/dev/null 2>&1; then
-        echo "❌ 'inotify-tools' is missing. Please run: apt-get install -y inotify-tools"
-        exit 1
-    fi
-
-# --- A. Smart Restore (Cloud -> Local) ---
-    echo "⬇️ Restoring data from Cloud (Smart Update)..."
-    rclone copy "$OPENWEBUIRCLONEPATH" "$CONFIGPATH/data" \
-        --update \
-        --transfers 4 \
-        --buffer-size 100M \
-        -P
-
-
-
-# --- C. Trap Exit Signals ---
-    trap 'echo "🛑 Script stopping! Final sync..."; sync_to_cloud; exit' SIGINT SIGTERM EXIT
-
-    # --- D. Watch for 'close_write' with Debounce ---
-    (
-        echo "👀 Listening for completed file writes..."
-        
-        while true; do
-            # 1. BLOCK until the FIRST 'close_write', 'move', or 'delete' event happens.
-            # We exclude logs to prevent unnecessary triggers.
-            inotifywait -r \
-                -e close_write,moved_to,delete \
-                "$CONFIGPATH/data" \
-                --exclude ".*\.log" \
-                -qq
-
-            # 2. THE DEBOUNCE LOOP (The "Cool-down" Phase)
-            # Once an event is detected, we enter this loop.
-            # We verify that NO NEW events happen for 5 seconds.
-            while true; do
-                # Check for MORE events with a 5-second timeout (-t 5)
-                if inotifywait -r -e close_write,moved_to,delete "$CONFIGPATH/data" --exclude ".*\.log" -qq -t 5; then
-                    # If inotifywait returns 0 (True), it means ANOTHER event happened inside the 5s window.
-                    # So we loop again and restart the 5-second timer.
-                    echo "⏳ Detected ongoing activity, resetting timer..."
-                    continue
-                else
-                    # If inotifywait returns 1/2 (False), it timed out. 
-                    # This means 5 seconds passed with NO new writes.
-                    # We are safe to sync.
-                    break
-                fi
-            done
-
-            # 3. Trigger Sync
-            sync_to_cloud
-        done
-    ) &
-    BG_PID=$!
-    
-    trap "kill $BG_PID 2>/dev/null; sync_to_cloud; exit" SIGINT SIGTERM EXIT
-
-    echo "✅ Live Sync Active: Triggered 5s after file activity stops."
-
-
+if ! command -v inotifywait >/dev/null 2>&1; then
+    echo "❌ 'inotify-tools' is missing. Please run: apt-get install -y inotify-tools"
+    exit 1
 fi
 
+trap 'echo "🛑 Script stopping! Final sync..."; sync_to_cloud; exit' SIGINT SIGTERM EXIT
 
-# Wait for mount
+(
+    echo "👀 Listening for completed file writes..."
+    while true; do
+        inotifywait -r -e close_write,moved_to,delete "$CONFIGPATH/data" --exclude ".*\.log" -qq
+        while true; do
+            if inotifywait -r -e close_write,moved_to,delete "$CONFIGPATH/data" --exclude ".*\.log" -qq -t 5; then
+                echo "⏳ Detected ongoing activity, resetting timer..."
+                continue
+            else
+                break
+            fi
+        done
+        echo "⬆️ Syncing data to remote store..."
+        rclone_sync_remote "$CONFIGPATH/data" "$OPENWEBUIRCLONEPATH"
+        echo "✅ Sync complete at $(date)"
+    done
+) &
+BG_PID=$!
+trap "kill $BG_PID 2>/dev/null; echo '🛑 Script stopping! Final sync...'; rclone_sync_remote \"$CONFIGPATH/data\" \"$OPENWEBUIRCLONEPATH\"; echo \"✅ Sync complete at \$(date)\"; exit" SIGINT SIGTERM EXIT
+
+echo "✅ Live Sync Active: Triggered 5s after file activity stops."
+
+# Wait for remote restore
 sleep 3
-echo "✅ Rclone mount initiated"
+echo "✅ Remote data restore complete"
 
 # --- 6. Start Open-webui service ---
 echo "=== 6. Starting Open-webui service ==="

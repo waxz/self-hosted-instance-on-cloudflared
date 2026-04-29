@@ -1,8 +1,10 @@
 #!/bin/bash
-source ./bash_utils.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/bash_utils.sh"
+source "$SCRIPT_DIR/rclone_store.sh"
 
 #=== 1. Ensure libraries Installed ===#
-libs=("jq" "curl" "git" "moreutils" "inotify-tools")
+libs=("jq" "curl" "git" "moreutils" "inotify-tools" "apache2-utils")
 # Iterate over the array elements
 for item in "${libs[@]}"; do
   echo "Processing item: $item"
@@ -17,7 +19,6 @@ done
 
 
 # rclone
-apt install apache2-utils
 curl https://rclone.org/install.sh |  bash
 
 
