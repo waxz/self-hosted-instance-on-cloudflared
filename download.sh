@@ -16,6 +16,9 @@ done
 
 
 
+# rclone
+apt install apache2-utils
+curl https://rclone.org/install.sh |  bash
 
 
 

@@ -1,1 +1,10 @@
+
+# Never commit secrets
 .vars
+*.vars
+!.vars.example
+
+# Other sensitive files
+*.pem
+*.key
+*.env
