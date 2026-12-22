@@ -22,27 +22,34 @@ if [ -z "$JSONBINKEY" ]; then
     exit 1
 fi
 
+GOST_PASSWORD="${GOST_PASSWORD:-$(grep -oP '(?<=^export GOST_PASSWORD=).*' /home/ubuntu/.bashrc | tr -d "\"'")}"
+# gost must never run without a password: the tunnel URL is public.
+if ! [[ "${GOST_PASSWORD:-}" =~ ^[A-Za-z0-9._~-]{16,}$ ]]; then
+    echo "GOST_PASSWORD must be set: 16+ characters from A-Z a-z 0-9 . _ ~ -"
+    exit 1
+fi
+
 if [ -f "/tmp/cloudflared.out" ]; then rm /tmp/cloudflared.out; fi
-ps -A -o tid,cmd  | grep -v grep | grep "gost -L=mws://:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url localhost:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+ps -A -o tid,cmd  | grep -v grep | grep "gost -L=mws://.*:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url 127.0.0.1:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
 
 ps -A -o tid,cmd  | grep -v grep | grep "websocat --binary ws-l:127.0.0.1:38022 tcp:127.0.0.1:22" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url localhost:38022" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url 127.0.0.1:38022" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
 
 
 #  gost proxy
-nohup bash -c "gost -L='mws://:38083?enableCompression=true&keepAlive=true&idletimeout=30s&readBufferSize=64KB'" > /tmp/gost.2.out 2>&1 &
-nohup bash -c "cloudflared tunnel --url localhost:38083   > /tmp/cloudflared.out 2>&1" > /tmp/cloudflared.nohup.out 2>&1 &
+nohup bash -c "gost -L='mws://proxy:$GOST_PASSWORD@127.0.0.1:38083?enableCompression=true&keepAlive=true&idletimeout=30s&readBufferSize=64KB'" > /tmp/gost.2.out 2>&1 &
+nohup bash -c "cloudflared tunnel --url 127.0.0.1:38083   > /tmp/cloudflared.out 2>&1" > /tmp/cloudflared.nohup.out 2>&1 &
 
 sleep 10
 # websocat proxy
 nohup bash -c "websocat --binary ws-l:127.0.0.1:38022 tcp:127.0.0.1:22" > /tmp/websocat-ssh.out 2>&1 &
-nohup bash -c "cloudflared tunnel --url localhost:38022   > /tmp/cloudflared-ssh.out 2>&1" > /tmp/cloudflared-ssh.nohup.out 2>&1 &
+nohup bash -c "cloudflared tunnel --url 127.0.0.1:38022   > /tmp/cloudflared-ssh.out 2>&1" > /tmp/cloudflared-ssh.nohup.out 2>&1 &
 
 sleep 10
 # ttyd server
-nohup bash -c "ttyd -W -p 38033 -t enableTrzsz=true -c $JSONBINKEY:$JSONBINKEY bash" > /tmp/websocat-ttyd.out 2>&1 &
-nohup bash -c "cloudflared tunnel --url localhost:38033   > /tmp/cloudflared-ttyd.out 2>&1" > /tmp/cloudflared-ttyd.nohup.out 2>&1 &
+nohup bash -c "ttyd -i 127.0.0.1 -W -p 38033 -t enableTrzsz=true -c $JSONBINKEY:$JSONBINKEY bash" > /tmp/websocat-ttyd.out 2>&1 &
+nohup bash -c "cloudflared tunnel --url 127.0.0.1:38033   > /tmp/cloudflared-ttyd.out 2>&1" > /tmp/cloudflared-ttyd.nohup.out 2>&1 &
 
 
 cloudflared_url=""
@@ -78,8 +85,8 @@ while [ "true" ];do
                 curl -s "https://jsonbin.1248369.xyz/aws/cmd?key=$JSONBINKEY" -d "{}"
                 echo "Running command: ${cmd}"
                 rm /tmp/cloudflared.out
-                ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url localhost:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-                nohup bash -c "cloudflared tunnel --url localhost:38083   > /tmp/cloudflared.out 2>&1" > /tmp/cloudflared.nohup.out 2>&1 &
+                ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url 127.0.0.1:38083" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+                nohup bash -c "cloudflared tunnel --url 127.0.0.1:38083   > /tmp/cloudflared.out 2>&1" > /tmp/cloudflared.nohup.out 2>&1 &
 
             fi;
         fi;
@@ -103,8 +110,8 @@ if [ -s /tmp/cloudflared-ssh.out ]; then
             curl -s "https://jsonbin.1248369.xyz/aws/cmd?key=$JSONBINKEY" -d "{}"
             echo "Running command: ${cmd}"
             rm /tmp/cloudflared-ssh.out
-            ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url localhost:38022" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-            nohup bash -c "cloudflared tunnel --url localhost:38022   > /tmp/cloudflared-ssh.out 2>&1" > /tmp/cloudflared-ssh.nohup.out 2>&1 &
+            ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url 127.0.0.1:38022" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+            nohup bash -c "cloudflared tunnel --url 127.0.0.1:38022   > /tmp/cloudflared-ssh.out 2>&1" > /tmp/cloudflared-ssh.nohup.out 2>&1 &
 
         fi
     fi
@@ -128,8 +135,8 @@ if [ -s /tmp/cloudflared-ttyd.out ]; then
             curl -s "https://jsonbin.1248369.xyz/aws/cmd?key=$JSONBINKEY" -d "{}"
             echo "Running command: ${cmd}"
             rm /tmp/cloudflared-ttyd.out
-            ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url localhost:38033" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-            nohup bash -c "cloudflared tunnel --url localhost:38033   > /tmp/cloudflared-ttyd.out 2>&1" > /tmp/cloudflared-ttyd.nohup.out 2>&1 &
+            ps -A -o tid,cmd  | grep -v grep | grep "cloudflared tunnel --url 127.0.0.1:38033" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+            nohup bash -c "cloudflared tunnel --url 127.0.0.1:38033   > /tmp/cloudflared-ttyd.out 2>&1" > /tmp/cloudflared-ttyd.nohup.out 2>&1 &
 
         fi
     fi

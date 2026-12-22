@@ -4,7 +4,10 @@ if ([string]::IsNullOrEmpty($JSONBINKEY)) {
     Write-Host "JSONBINKEY environment variable is not set."
     exit 1
 }
-Write-Host "JSONBINKEY environment variable is set to $JSONBINKEY"
+if ($env:GOST_PASSWORD -notmatch '^[A-Za-z0-9._~-]{16,}$') {
+    Write-Host "GOST_PASSWORD must be set to the same value as on the server."
+    exit 1
+}
 
 # 2. Make a web request to get the URL from the JSON response.
 # A try-catch block is used to handle potential errors during the request.
@@ -28,7 +31,7 @@ if ([string]::IsNullOrEmpty($url)) {
 # 4. Find and forcefully terminate any existing 'gost' processes
 # that are listening on the same port.
 # We make the search pattern more specific to match the original script.
-$existingProcesses = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gost -L=:38083*' }
+$existingProcesses = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gost*config.yaml*' }
 
 if ($existingProcesses) {
     $existingProcesses | ForEach-Object {
@@ -44,7 +47,7 @@ Write-Host "url: $url"
 $yamlContent = @"
 services:
 - name: service-0
-  addr: ":38083"
+  addr: "127.0.0.1:38083"
   handler:
     type: http
     chain: chain-0
@@ -60,6 +63,9 @@ chains:
             addr: $($url):443
             connector:
               type: http
+              auth:
+                username: proxy
+                password: "$($env:GOST_PASSWORD)"
             dialer:
               type: mwss
         metadata:
@@ -68,7 +74,6 @@ chains:
 "@
 
 # Write the dynamic content to the file
-Write-Host "yamlContent: $yamlContent"
 Set-Content -Path "$PWD\config.yaml" -Value $yamlContent
 
 

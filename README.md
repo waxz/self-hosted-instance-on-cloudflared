@@ -71,6 +71,7 @@ Set `PROTOCOL` (`vless`, `vmess`, `trojan`) and `TRANSPORT` (`ws`, `httpupgrade`
 `httpupgrade` needs Xray and a client that supports it.
 
 The proxy runs as `nobody`, and clients cannot reach the server's own loopback, private network or cloud metadata addresses.
+Cron checks every 5 minutes and rebuilds it (new link, re-uploaded) if the proxy or tunnel has died; comment out that line in `/etc/cron.d/cron_proxy_jobs` to keep it stopped.
 
 ### tor on Ubuntu
 
@@ -113,6 +114,9 @@ https://<JSONBINURL>/<JSONBINAWSTTYDPATH>/?key=<JSONBINKEY>&redirect=1
 ```
 
 ### gost
+Set `GOST_PASSWORD` (16+ URL-safe characters, e.g. `openssl rand -hex 24`) to the same value on the server and the client.
+The server scripts read it from the environment or `/home/ubuntu/.bashrc`.
+
 ```shell
 ./proxy_gost_cf.ps1
 ```

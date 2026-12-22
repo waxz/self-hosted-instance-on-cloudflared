@@ -39,16 +39,23 @@ if [ -z "$JSONBINKEY" ]; then
     exit 1
 fi
 
+GOST_PASSWORD="${GOST_PASSWORD:-$(grep -oP '(?<=^export GOST_PASSWORD=).*' /home/ubuntu/.bashrc | tr -d "\"'")}"
+# gost must never run without a password: the tunnel URL is public.
+if ! [[ "${GOST_PASSWORD:-}" =~ ^[A-Za-z0-9._~-]{16,}$ ]]; then
+    echo "GOST_PASSWORD must be set: 16+ characters from A-Z a-z 0-9 . _ ~ -"
+    exit 1
+fi
+
 if [ -f "/tmp/pinggy.out" ]; then rm /tmp/pinggy.out; fi
 if [ -f "/tmp/pinggy_ssh.out" ]; then rm /tmp/pinggy_ssh.out; fi
 
-ps -A -o tid,cmd  | grep -v grep | grep "gost -L http+h2://:38082" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
-ps -A -o tid,cmd  | grep -v grep | grep "ssh -p 443 -R0:localhost:38082" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+ps -A -o tid,cmd  | grep -v grep | grep "gost -L http+h2://.*:38082" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
+ps -A -o tid,cmd  | grep -v grep | grep "ssh -p 443 -R0:127.0.0.1:38082" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
 ps -A -o tid,cmd  | grep -v grep | grep "ssh -p 443 -R0:localhost:22" | awk '{print $1}' | xargs -I {} /bin/bash -c ' kill -9  {} '
 
-nohup bash -c "gost -L http+h2://:38082?path=/http2" > /tmp/gost.2.out 2>&1 &
+nohup bash -c "gost -L http+h2://proxy:$GOST_PASSWORD@127.0.0.1:38082?path=/http2" > /tmp/gost.2.out 2>&1 &
 
-nohup bash -c "while true; do ssh -p 443 -R0:localhost:38082 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $PINGGY_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy.out ;flock -x  /tmp/pinggy.out  truncate -s 0 /tmp/pinggy.out;  done " > /tmp/pinggy.nohup.out 2>&1 &
+nohup bash -c "while true; do ssh -p 443 -R0:127.0.0.1:38082 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $PINGGY_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy.out ;flock -x  /tmp/pinggy.out  truncate -s 0 /tmp/pinggy.out;  done " > /tmp/pinggy.nohup.out 2>&1 &
 
 nohup bash -c "while true; do ssh -p 443 -R0:localhost:22 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $PINGGY_SSH_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy_ssh.out ;flock -x  /tmp/pinggy_ssh.out  truncate -s 0 /tmp/pinggy_ssh.out;  done " > /tmp/pinggy_ssh.nohup.out 2>&1 &
 

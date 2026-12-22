@@ -118,7 +118,15 @@ echo "=== 6. Starting Open-webui service ==="
 
 kill_program "open-webui serve --port" 2>/dev/null || true
 
-WEBUI_SECRET_KEY="my_openwebui_sec" DATA_DIR="$CONFIGPATH/data" nohup open-webui serve --port "$PORT" --host 0.0.0.0 >"$OPENWEBUI_LOG" 2>&1 &
+# Signs login tokens, so it must be private. Set OPENWEBUI_SECRET_KEY in .vars,
+# or a random one is generated once and kept on this machine.
+SECRET_FILE="/opt/config/.openwebui_secret"
+if [ -z "${OPENWEBUI_SECRET_KEY:-}" ]; then
+    [ -s "$SECRET_FILE" ] || (umask 077; head -c 32 /dev/urandom | base64 >"$SECRET_FILE")
+    OPENWEBUI_SECRET_KEY=$(cat "$SECRET_FILE")
+fi
+
+WEBUI_SECRET_KEY="$OPENWEBUI_SECRET_KEY" DATA_DIR="$CONFIGPATH/data" nohup open-webui serve --port "$PORT" --host 127.0.0.1 >"$OPENWEBUI_LOG" 2>&1 &
 echo $! > "$OPENWEBUI_PID_FILE"
 
 # Wait for service to start

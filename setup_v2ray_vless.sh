@@ -23,6 +23,7 @@ PID_FILE="$RUN_DIR/proxy.pid"
 LOG_FILE="$RUN_DIR/proxy.log"
 SUB_PATH="$RUN_DIR/sub.txt"
 OUTBOUND_FILE="/opt/config/.outbound_mode" # written by setup_v2ray_outbound.sh
+UPLOADED="$RUN_DIR/uploaded"               # exists once the subscription is stored
 # ---------------------------------------------------
 
 die() { echo "❌ $*" >&2; exit 1; }
@@ -164,17 +165,34 @@ upload_subscription() {
     curl -fsS --retry 5 --retry-delay 3 --retry-all-errors --max-time 30 \
         -H @<(printf 'Authorization: Bearer %s\n' "$JSONBINKEY") \
         --data-binary @"$SUB_PATH" \
-        "$JSONBINURL/$JSONBINV2RAYPATH/?q=sub"
+        "$JSONBINURL/$JSONBINV2RAYPATH/?q=sub" || return 1
     echo
 }
 
+is_healthy() {
+    [ -s "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null &&
+        ss -ltn | grep -q "127.0.0.1:$PORT " &&
+        pgrep -f "cloudflared tunnel --url http://127.0.0.1:$PORT " >/dev/null
+}
+
+# --if-down (used by cron): do nothing unless something needs repair.
 main() {
     [ "$EUID" -eq 0 ] || die "Please run this script with sudo or as root"
     umask 077
+    mkdir -p "$RUN_DIR"
+    # One run at a time. -o keeps the daemons from inheriting the lock.
+    if [ -z "${PROXY_LOCKED:-}" ]; then
+        PROXY_LOCKED=1 exec flock -n -o "$RUN_DIR/lock" bash "${BASH_SOURCE[0]}" "$@"
+    fi
     load_vars
+    if [ "${1:-}" = --if-down ] && is_healthy; then
+        [ -f "$UPLOADED" ] && return 0
+        upload_subscription && touch "$UPLOADED"
+        return
+    fi
     command -v cloudflared >/dev/null 2>&1 || die "cloudflared not found. Please install it first."
     install_core
-    mkdir -p "$RUN_DIR"
+    rm -f "$UPLOADED"
 
     echo "=== Clearing port $PORT ==="
     service v2ray stop >/dev/null 2>&1 || true
@@ -209,6 +227,7 @@ main() {
     echo
     echo "=== Uploading subscription ==="
     upload_subscription || die "Upload to JSONBIN failed; the link above still works."
+    touch "$UPLOADED"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

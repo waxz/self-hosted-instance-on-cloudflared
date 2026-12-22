@@ -8,3 +8,7 @@ export JSONBINOPENLISTPATH=openlist/share
 export PROTOCOL=vless
 # Transport: ws | httpupgrade (Xray only)
 export TRANSPORT=ws
+# Required by the gost scripts, on server and client. Generate: openssl rand -hex 24
+export GOST_PASSWORD=
+# Optional: Open WebUI token signing key (generated on the server if empty)
+export OPENWEBUI_SECRET_KEY=
