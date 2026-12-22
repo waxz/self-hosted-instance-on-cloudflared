@@ -55,9 +55,9 @@ ps -A -o tid,cmd  | grep -v grep | grep "ssh -p 443 -R0:localhost:22" | awk '{pr
 
 nohup bash -c "gost -L http+h2://proxy:$GOST_PASSWORD@127.0.0.1:38082?path=/http2" > /tmp/gost.2.out 2>&1 &
 
-nohup bash -c "while true; do ssh -p 443 -R0:127.0.0.1:38082 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $PINGGY_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy.out ;flock -x  /tmp/pinggy.out  truncate -s 0 /tmp/pinggy.out;  done " > /tmp/pinggy.nohup.out 2>&1 &
+nohup bash -c "while true; do ssh -p 443 -R0:127.0.0.1:38082 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 $PINGGY_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy.out ;flock -x  /tmp/pinggy.out  truncate -s 0 /tmp/pinggy.out;  done " > /tmp/pinggy.nohup.out 2>&1 &
 
-nohup bash -c "while true; do ssh -p 443 -R0:localhost:22 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $PINGGY_SSH_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy_ssh.out ;flock -x  /tmp/pinggy_ssh.out  truncate -s 0 /tmp/pinggy_ssh.out;  done " > /tmp/pinggy_ssh.nohup.out 2>&1 &
+nohup bash -c "while true; do ssh -p 443 -R0:localhost:22 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 $PINGGY_SSH_TOKEN+tcp@free.pinggy.io  > /tmp/pinggy_ssh.out ;flock -x  /tmp/pinggy_ssh.out  truncate -s 0 /tmp/pinggy_ssh.out;  done " > /tmp/pinggy_ssh.nohup.out 2>&1 &
 
 pinggy_url=""
 pinggy_ssh_url=""
