@@ -14,12 +14,19 @@ cp .vars.example .vars
 Modify `.vars` according to your needs.
 
 
-#### Install dependencies
+#### Install and launch
 
 ```bash
-sudo -E ./download.sh
-sudo -E ./install_cron_jobs.sh
+sudo ./launch.sh                               # menu
+sudo ./launch.sh proxy ttyd                    # install, start and enable at boot
+sudo ./launch.sh --protocol=trojan proxy       # choose the proxy protocol
+sudo ./launch.sh --no-start --all              # enable everything from the next boot
+sudo ./launch.sh --disable ttyd                # remove from boot
+./launch.sh --dry-run openlist                 # check settings only
+./launch.sh --help                             # all components and options
 ```
+
+Each run adds to what is already enabled. Set `TOR_EXIT_CHOICE` (0-20) to pick the Tor exit country without a prompt.
 
 
 ## openlist
@@ -71,7 +78,7 @@ Set `PROTOCOL` (`vless`, `vmess`, `trojan`) and `TRANSPORT` (`ws`, `httpupgrade`
 `httpupgrade` needs Xray and a client that supports it.
 
 The proxy runs as `nobody`, and clients cannot reach the server's own loopback, private network or cloud metadata addresses.
-Cron checks every 5 minutes and rebuilds it (new link, re-uploaded) if the proxy or tunnel has died; comment out that line in `/etc/cron.d/cron_proxy_jobs` to keep it stopped.
+Cron checks every 5 minutes and rebuilds it (new link, re-uploaded) if the proxy or tunnel has died; run `sudo ./launch.sh --disable proxy` before stopping it on purpose.
 
 ### tor on Ubuntu
 

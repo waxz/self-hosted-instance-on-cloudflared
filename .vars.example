@@ -12,3 +12,12 @@ export TRANSPORT=ws
 export GOST_PASSWORD=
 # Optional: Open WebUI token signing key (generated on the server if empty)
 export OPENWEBUI_SECRET_KEY=
+# Only needed by the component that uses them
+export JSONBINOPENWEBUIPATH=openwebui/aws
+export JSONBINVAULTWARDENPATH=vaultwarden/aws
+export JSONBINVAULTWARDENDATAPATH=vaultwarden/data.tar.gz
+export JSONBINAWS_PANEL_PATH=1panel/aws
+export OPENLISTRCLONEPATH=
+export OPENWEBUIRCLONEPATH=
+export FILEN_EMAIL=
+export FILEN_PASSWORD=

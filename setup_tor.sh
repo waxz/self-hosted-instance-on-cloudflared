@@ -75,7 +75,9 @@ for i in "${!CODES[@]}"; do
   esac
   printf " %2d) %s %s (%s)\n" "$i" "$flag" "$name" "$code"
 done
-read -rp "Select [0-20]: " choice
+choice="${TOR_EXIT_CHOICE:-}"
+if [ -z "$choice" ] && [ -t 0 ]; then read -rp "Select [0-20]: " choice; fi
+choice="${choice:-0}"
 
 EXIT_CODE="${COUNTRIES[$choice]%%:*}"
 EXIT_NAME="${COUNTRIES[$choice]#*:}"
