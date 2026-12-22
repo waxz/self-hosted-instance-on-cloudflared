@@ -22,9 +22,9 @@ hashpass=$(tor --hash-password "$TOR_PASSWORD")
 sudo sed -i "s/.*HashedControlPassword.*/HashedControlPassword $hashpass/" /etc/tor/torrc
 
 cat << EOF | sudo tee -a /etc/tor/torrc
-SocksPort 0.0.0.0:9060
-ControlPort 0.0.0.0:9061
-CookieAuthentication 0
+SocksPort 127.0.0.1:9060
+ControlPort 127.0.0.1:9061
+CookieAuthentication 1
 
 ExcludeNodes {cn},{hk},{mo},{kp},{ir},{sy},{pk},{cu},{vn}
 MiddleNodes {GE},{IT},{HU},{AT},{HR},{RO},{PL},{FR},{FI},{SE},{IS},{NO},{IE},{EE},{DK},{LT},{CZ},{BE},{GR},{RS},{BG},{TR},{ES},{NL}

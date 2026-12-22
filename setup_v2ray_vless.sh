@@ -1,240 +1,216 @@
 #!/usr/bin/env bash
+# Proxy server (Xray or V2Ray) behind a Cloudflare quick tunnel.
+#
+#   PROTOCOL  = vless (default) | vmess | trojan
+#   TRANSPORT = ws (default) | httpupgrade (Xray only)
+#
+# Set them in the environment or in .vars; the environment wins.
 set -euo pipefail
 
-# --- Dependency Import & Environment Setup ---
+# cron only provides /usr/bin:/bin, but Xray and V2Ray install to /usr/local/bin.
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/bash_utils.sh"
-source "$SCRIPT_DIR/rclone_store.sh"
-VARFILE="/opt/config/.vars"
-
-
-# Extract all environment variables
-while IFS='=' read -r k v; do
-    [ -z "$k" ] && continue
-    export "$k=$v"
-done < <(extract_all_env)
-
-# Validate critical variables
-for var in JSONBINKEY JSONBINURL JSONBINV2RAYPATH; do
-    if [ -z "${!var}" ]; then
-        echo "❌ Error: $var is not set in $VARFILE."
-        exit 1
-    fi
-done
 
 # ------------------ Configuration ------------------
-PORT=10000
-WS_PATH="/ray"
-SUB_JSON_PATH="/tmp/sub.json"
-SUB_DATA_PATH="/tmp/sub_data.txt"
-V2_CONFIG_PATH="/usr/local/etc/v2ray/config.json"
-V2_LOG_DIR="/var/log/v2ray"
-V2RAY_LOG="/tmp/v2ray.log"
-V2RAY_PID_FILE="/tmp/v2ray.pid"
-CLOUDFLARED_LOG="/tmp/cloudflared-tunnel-$PORT.log"
-WAIT_TIMEOUT=60
+VARFILE="${VARFILE:-/opt/config/.vars}"
+PORT="${PORT:-10000}"
+PROXY_PATH="${PROXY_PATH:-/ray}"
+CONFIG_PATH="/usr/local/etc/proxy/config.json"
+RUN_DIR="/run/proxy" # root only: PID, log and subscription files
+PID_FILE="$RUN_DIR/proxy.pid"
+LOG_FILE="$RUN_DIR/proxy.log"
+SUB_PATH="$RUN_DIR/sub.txt"
+OUTBOUND_FILE="/opt/config/.outbound_mode" # written by setup_v2ray_outbound.sh
 # ---------------------------------------------------
 
-# --- 0. Root Check ---
-if [ "$EUID" -ne 0 ]; then
-    echo "❌ Please run this script with sudo or as root"
-    exit 1
-fi
+die() { echo "❌ $*" >&2; exit 1; }
 
-# --- 1. Dependency Checks ---
-echo "=== 1. Checking installations ==="
-V2_INSTALLED=false
+load_vars() {
+    local env_protocol="${PROTOCOL:-}" env_transport="${TRANSPORT:-}" k v
+    while IFS='=' read -r k v; do
+        [ -z "$k" ] && continue
+        export "$k=$v"
+    done < <(extract_all_env)
 
-if command -v xray >/dev/null 2>&1; then
-    echo "✅ Xray is installed."
-    V2_INSTALLED=true
-    V2RAY_CMD="xray"
-elif command -v v2ray >/dev/null 2>&1; then
-    echo "✅ V2Ray is installed."
-    V2_INSTALLED=true
-    V2RAY_CMD="v2ray"
-fi
+    PROTOCOL="${env_protocol:-${PROTOCOL:-vless}}"
+    TRANSPORT="${env_transport:-${TRANSPORT:-ws}}"
 
-if ! command -v cloudflared >/dev/null 2>&1; then
-    echo "❌ cloudflared not found. Please install it first."
-    exit 1
-else
-    echo "✅ cloudflared is installed."
-fi
-
-# --- 2. Port Cleanup ---
-echo "=== 2. Clearing port $PORT ==="
-service v2ray stop 2>/dev/null || true
-service xray stop 2>/dev/null || true
-free_port "$PORT" "v2ray run"
-free_port "$PORT" "xray run"
-
-echo "✅ Port $PORT is free."
-
-# --- 3. Install if missing ---
-if [ "$V2_INSTALLED" = false ]; then
-    echo "=== Installing Xray-core ==="
-    apt update -y && apt install -y curl jq uuid-runtime || true
-    # bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)
-    bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
-    V2RAY_CMD="xray"
-fi
-
-# --- 4. Configuration Prep ---
-UUID=$(uuidgen)
-echo "Generated UUID: $UUID"
-
-mkdir -p "$V2_LOG_DIR"
-if [ -f /etc/systemd/system/xray.service ]; then
-    V2_USER=$(grep '^User=' /etc/systemd/system/xray.service 2>/dev/null | cut -d= -f2 || echo "root")
-    V2_GROUP=$(grep '^Group=' /etc/systemd/system/xray.service 2>/dev/null | cut -d= -f2 || echo "root")
-else
-    V2_USER=$(grep '^User=' /etc/systemd/system/v2ray.service 2>/dev/null | cut -d= -f2 || echo "root")
-    V2_GROUP=$(grep '^Group=' /etc/systemd/system/v2ray.service 2>/dev/null | cut -d= -f2 || echo "root")
-fi
-chown -R "$V2_USER:$V2_GROUP" "$V2_LOG_DIR"
-chmod 755 "$V2_LOG_DIR"
-
-# --- 5. Write Config (VLESS + WebSocket) ---
-echo "=== Writing config (VLESS + WebSocket) ==="
-mkdir -p "$(dirname "$V2_CONFIG_PATH")"
-
-cat >"$V2_CONFIG_PATH" <<EOF
-{
-  "inbounds": [
-    {
-      "port": $PORT,
-      "listen": "127.0.0.1",
-      "protocol": "vless",
-      "settings": {
-        "clients": [
-          {
-            "id": "$UUID",
-            "level": 0,
-            "flow": ""
-          }
-        ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "ws",
-        "security": "none",
-        "wsSettings": {
-          "path": "$WS_PATH",
-          "headers": {
-            "Host": ""
-          }
-        }
-      }
-    }
-  ],
-  "outbounds": [
-    {
-      "protocol": "freedom",
-      "settings": {
-        "domainStrategy": "UseIP"
-      }
-    }
-  ],
-  "log": {
-    "access": "$V2_LOG_DIR/access.log",
-    "error": "$V2_LOG_DIR/error.log",
-    "loglevel": "debug"
-  }
+    for k in JSONBINKEY JSONBINURL JSONBINV2RAYPATH; do
+        [ -n "${!k:-}" ] || die "$k is not set in $VARFILE."
+    done
+    case "$PROTOCOL" in vless | vmess | trojan) ;; *) die "Unsupported PROTOCOL: $PROTOCOL" ;; esac
+    case "$TRANSPORT" in ws | httpupgrade) ;; *) die "Unsupported TRANSPORT: $TRANSPORT" ;; esac
 }
-EOF
 
-if ! jq empty "$V2_CONFIG_PATH" 2>/dev/null; then
-    echo "❌ Invalid JSON!"
-    exit 1
+install_core() {
+    local c
+    for c in curl jq ss fuser; do
+        command -v "$c" >/dev/null 2>&1 && continue
+        apt-get update && apt-get install -y curl jq iproute2 psmisc
+        break
+    done
+
+    if command -v xray >/dev/null 2>&1; then
+        CORE=xray
+    elif command -v v2ray >/dev/null 2>&1; then
+        CORE=v2ray
+    else
+        echo "=== Installing Xray-core ==="
+        local installer
+        installer=$(mktemp)
+        curl -fsSL -o "$installer" https://github.com/XTLS/Xray-install/raw/main/install-release.sh
+        bash "$installer" install
+        rm -f "$installer"
+        CORE=xray
+    fi
+
+    if [ "$TRANSPORT" = httpupgrade ] && [ "$CORE" != xray ]; then
+        die "TRANSPORT=httpupgrade needs Xray."
+    fi
+}
+
+outbound_mode() {
+    local mode
+    mode=$(cat "$OUTBOUND_FILE" 2>/dev/null || true)
+    echo "${mode:-direct}"
+}
+
+# Prints the server config. $1 = secret (UUID, or password for trojan).
+build_config() {
+    jq -n \
+        --arg protocol "$PROTOCOL" --arg transport "$TRANSPORT" --arg secret "$1" \
+        --arg path "$PROXY_PATH" --arg mode "$(outbound_mode)" --argjson port "$PORT" '
+    {
+      log: { access: "none", loglevel: "warning" },
+      inbounds: [ {
+        listen: "127.0.0.1", port: $port, protocol: $protocol,
+        settings: (
+          if $protocol == "vless" then { clients: [ { id: $secret } ], decryption: "none" }
+          elif $protocol == "vmess" then { clients: [ { id: $secret, alterId: 0 } ] }
+          else { clients: [ { password: $secret } ] } end),
+        streamSettings: { network: $transport, ($transport + "Settings"): { path: $path } }
+      } ],
+      outbounds: [
+        (if $mode == "tor"
+         then { tag: "out", protocol: "socks", settings: { servers: [ { address: "127.0.0.1", port: 9060 } ] } }
+         else { tag: "out", protocol: "freedom", settings: {} } end),
+        { tag: "block", protocol: "blackhole" }
+      ],
+      routing: {
+        # Resolving names locally in tor mode would leak DNS.
+        domainStrategy: (if $mode == "tor" then "AsIs" else "IPOnDemand" end),
+        rules: [
+          { type: "field", outboundTag: "block", domain: [ "full:localhost", "full:metadata.google.internal" ] },
+          # Clients must not reach this host, its LAN or cloud metadata (169.254.169.254).
+          { type: "field", outboundTag: "block", ip: [
+              "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+              "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+              "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8" ] }
+        ]
+      }
+    }'
+}
+
+# Prints the client share link. $1 = secret, $2 = public host, $3 = node name.
+build_link() {
+    local secret="$1" host="$2" name="$3" path
+    path=$(jq -rn --arg p "$PROXY_PATH" '$p | @uri')
+
+    if [ "$PROTOCOL" = vmess ]; then
+        printf 'vmess://%s\n' "$(jq -cn --arg id "$secret" --arg host "$host" --arg name "$name" \
+            --arg net "$TRANSPORT" --arg path "$PROXY_PATH" \
+            '{v:"2", ps:$name, add:$host, port:"443", id:$id, aid:"0", scy:"auto", net:$net,
+              type:"none", host:$host, path:$path, tls:"tls", sni:$host}' | base64 -w0)"
+        return
+    fi
+
+    local extra=""
+    [ "$PROTOCOL" = vless ] && extra="encryption=none&"
+    printf '%s://%s@%s:443?%ssecurity=tls&sni=%s&type=%s&host=%s&path=%s#%s\n' \
+        "$PROTOCOL" "$secret" "$host" "$extra" "$host" "$TRANSPORT" "$host" "$path" "$name"
+}
+
+write_config() {
+    local tmp
+    mkdir -p "$(dirname "$CONFIG_PATH")"
+    tmp=$(mktemp "$CONFIG_PATH.XXXXXX")
+    build_config "$1" >"$tmp"
+    # Readable by the unprivileged proxy user only.
+    chown "root:$(id -gn nobody)" "$tmp"
+    chmod 640 "$tmp"
+    mv "$tmp" "$CONFIG_PATH"
+}
+
+start_core() {
+    stop_daemon "$CORE" "$PID_FILE"
+    start_daemon "$CORE" "$PID_FILE" "$LOG_FILE" \
+        "setpriv --reuid=nobody --regid=$(id -gn nobody) --clear-groups $(command -v "$CORE") run -c $CONFIG_PATH"
+}
+
+wait_for_port() {
+    local i
+    for i in $(seq 1 50); do
+        ss -ltn | grep -q "127.0.0.1:$PORT " && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+upload_subscription() {
+    # The key goes in a header read from a file descriptor, so it stays out of
+    # URLs, access logs, `ps` output and our own logs.
+    curl -fsS --retry 5 --retry-delay 3 --retry-all-errors --max-time 30 \
+        -H @<(printf 'Authorization: Bearer %s\n' "$JSONBINKEY") \
+        --data-binary @"$SUB_PATH" \
+        "$JSONBINURL/$JSONBINV2RAYPATH/?q=sub"
+    echo
+}
+
+main() {
+    [ "$EUID" -eq 0 ] || die "Please run this script with sudo or as root"
+    umask 077
+    load_vars
+    command -v cloudflared >/dev/null 2>&1 || die "cloudflared not found. Please install it first."
+    install_core
+    mkdir -p "$RUN_DIR"
+
+    echo "=== Clearing port $PORT ==="
+    service v2ray stop >/dev/null 2>&1 || true
+    service xray stop >/dev/null 2>&1 || true
+    stop_daemon "$CORE" "$PID_FILE"
+    free_port "$PORT" "(xray|v2ray) run"
+
+    local secret
+    secret=$(cat /proc/sys/kernel/random/uuid)
+
+    echo "=== Starting $CORE ($PROTOCOL + $TRANSPORT, outbound: $(outbound_mode)) ==="
+    umask 022
+    write_config "$secret"
+    umask 077
+    start_core || { tail -n 20 "$LOG_FILE"; die "$CORE failed to start."; }
+    wait_for_port || { tail -n 20 "$LOG_FILE"; die "$CORE is not listening on 127.0.0.1:$PORT."; }
+
+    echo "=== Starting cloudflared ==="
+    local url=""
+    create_cf_tunnel "$PORT" url
+    [ -n "$url" ] || die "No public URL. Check /tmp/cloudflared-tunnel-$PORT.log"
+
+    local host link
+    host="${url#*://}"
+    host="${host%%/*}"
+    link=$(build_link "$secret" "$host" "cf-$PROTOCOL-$TRANSPORT")
+    printf '%s\n' "$link" | base64 -w0 >"$SUB_PATH"
+
+    echo
+    echo "=== Complete: $PROTOCOL + $TRANSPORT ==="
+    echo "$link"
+    echo
+    echo "=== Uploading subscription ==="
+    upload_subscription || die "Upload to JSONBIN failed; the link above still works."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
 fi
-
-# --- 6. Start Xray ---
-echo "=== Starting $V2RAY_CMD ==="
-stop_daemon "$V2RAY_CMD" $V2RAY_PID_FILE
-start_daemon "$V2RAY_CMD" $V2RAY_PID_FILE $V2RAY_LOG "$V2RAY_CMD run -c $V2_CONFIG_PATH"
-
-sleep 2
-if ! ss -ltnp | grep -q "127.0.0.1:$PORT"; then
-    echo "❌ Failed to start. Logs:"
-    tail -n 20 "$V2RAY_LOG"
-    exit 1
-fi
-echo "✅ Listening on 127.0.0.1:$PORT"
-
-# --- 7. Start Cloudflared ---
-echo "=== Starting cloudflared ==="
-
-PUBLIC_URL=""
-
-create_cf_tunnel  $PORT PUBLIC_URL
-if [ -z "$PUBLIC_URL" ]; then
-    echo "❌ Failed to detect public URL. Check log: $CLOUDFLARED_LOG"
-    exit 1
-fi
-
-echo "✅ Detected public URL: $PUBLIC_URL"
-PUBLIC_HOST=$(echo "$PUBLIC_URL" | sed -E 's#^https?://([^/:]+).*#\1#')
-
-# --- 9. Update Host & Restart ---
-echo "=== Updating host ==="
-jq --arg host "$PUBLIC_HOST" '.inbounds[0].streamSettings.wsSettings.headers.Host = $host' "$V2_CONFIG_PATH" >"${V2_CONFIG_PATH}.tmp" && mv "${V2_CONFIG_PATH}.tmp" "$V2_CONFIG_PATH"
-
-stop_daemon "$V2RAY_CMD" $V2RAY_PID_FILE
-start_daemon "$V2RAY_CMD" $V2RAY_PID_FILE $V2RAY_LOG "$V2RAY_CMD run -c $V2_CONFIG_PATH"
-
-sleep 2
-
-# --- 10. Generate Subscription ---
-date=$(date '+%Y-%m-%d-%H-%M-%S')
-name="cf-ws-$date"
-
-VLESS_LINK="vless://${UUID}@${PUBLIC_HOST}:443?encryption=none&security=tls&type=ws&host=${PUBLIC_HOST}&path=${WS_PATH}&flow=#${name}"
-
-echo "$VLESS_LINK" > "$SUB_DATA_PATH.temp"
-
-name="cf-ws"
-VLESS_LINK="vless://${UUID}@${PUBLIC_HOST}:443?encryption=none&security=tls&type=ws&host=${PUBLIC_HOST}&path=${WS_PATH}&flow=#${name}"
-
-echo "$VLESS_LINK" >> "$SUB_DATA_PATH.temp"
-
-base64 -w0 $SUB_DATA_PATH.temp > "$SUB_DATA_PATH"
-
-cat >"$SUB_JSON_PATH" <<EOF
-[{
-    "protocol": "vless",
-    "ps": "$name",
-    "add": "$PUBLIC_HOST",
-    "port": "443",
-    "id": "$UUID",
-    "encryption": "none",
-    "net": "ws",
-    "type": "none",
-    "host": "$PUBLIC_HOST",
-    "path": "$WS_PATH",
-    "tls": "tls",
-    "sni": "$PUBLIC_HOST",
-    "flow": ""
-}]
-EOF
-
-# --- 11. Test ---
-echo "=== Testing ==="
-sleep 4
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$PUBLIC_URL" || true)
-echo "HTTP Response: $HTTP_CODE"
-
-# --- 12. Output ---
-echo
-echo "=== Complete ==="
-echo "Protocol: VLESS + WebSocket"
-echo "UUID: $UUID"
-echo "URL: $PUBLIC_URL"
-echo
-cat "$SUB_DATA_PATH"
-echo
-curl -s "$JSONBINURL/$JSONBINV2RAYPATH/?key=$JSONBINKEY&q=sub" -d @"$SUB_DATA_PATH"
-echo
-echo "✅ Done! Check logs if delay test fails:"
-echo "   sudo tail -f /var/log/v2ray/access.log"
-echo "   sudo tail -f /var/log/v2ray/error.log"

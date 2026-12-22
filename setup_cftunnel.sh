@@ -113,7 +113,7 @@ sleep 4
 
 HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$PUBLIC_URL" || true)
 
-if [[ "$HTTP_CODE" =~ ^2|3|4 ]]; then
+if [[ "$HTTP_CODE" =~ ^[234] ]]; then
     echo "✅ Cloudflared tunnel is reachable: HTTP $HTTP_CODE"
 else
     echo "⚠️  Cloudflared tunnel status: HTTP $HTTP_CODE"

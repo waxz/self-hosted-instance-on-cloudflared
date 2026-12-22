@@ -1,52 +1,31 @@
 #!/usr/bin/env bash
+# Switch the proxy's outbound between "direct" and "tor". The choice persists across reboots.
 set -euo pipefail
 
-# --- Environment Setup ---
-source /bin/bash_utils.sh
+MODE="${1:-direct}"
+case "$MODE" in direct | tor) ;; *) echo "Usage: $0 [direct|tor]" >&2; exit 2 ;; esac
+[ "$EUID" -eq 0 ] || { echo "❌ Please run this script with sudo or as root" >&2; exit 1; }
 
-# --- 0. Root Check ---
-if [ "$EUID" -ne 0 ]; then
-    echo "❌ Please run this script with sudo or as root"
-    exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/setup_v2ray_vless.sh"
+
+if [ "$MODE" = tor ] && ! ss -ltn | grep -q ":9060 "; then
+    die "Tor is not listening on port 9060. Run setup_tor.sh first."
 fi
+[ -f "$CONFIG_PATH" ] || die "$CONFIG_PATH not found. Run setup_v2ray_vless.sh first."
 
+mkdir -p "$(dirname "$OUTBOUND_FILE")" "$RUN_DIR"
+echo "$MODE" >"$OUTBOUND_FILE"
 
+# Rebuild from the running config so the client secret does not change.
+PROTOCOL=$(jq -r '.inbounds[0].protocol' "$CONFIG_PATH")
+TRANSPORT=$(jq -r '.inbounds[0].streamSettings.network' "$CONFIG_PATH")
+PORT=$(jq -r '.inbounds[0].port' "$CONFIG_PATH")
+PROXY_PATH=$(jq -r '.inbounds[0].streamSettings | .[.network + "Settings"].path' "$CONFIG_PATH")
+secret=$(jq -r '.inbounds[0].settings.clients[0] | .id // .password' "$CONFIG_PATH")
 
-V2_CONFIG_PATH="/usr/local/etc/v2ray/config.json"
-V2_LOG_DIR="/var/log/v2ray"
-V2RAY_LOG="/tmp/v2ray.log"
-V2RAY_PID_FILE="/tmp/v2ray.pid"
+install_core
+write_config "$secret"
+start_core || { tail -n 20 "$LOG_FILE"; die "$CORE failed to start."; }
 
-
-# Choose mode: tor or direct
-MODE="${1:-direct}"   # "tor" or "direct"
-
-if [[ "$MODE" == "tor" ]]; then
-  OUTBOUND=$(cat <<EOF
-{
-  "protocol": "socks",
-  "settings": {
-    "servers": [
-      {
-        "address": "127.0.0.1",
-        "port": 9060
-      }
-    ]
-  }
-}
-EOF
-)
-else
-  OUTBOUND='{"protocol":"freedom","settings":{}}'
-fi
-
-# Update config.json
-jq --argjson out "$OUTBOUND" '.outbounds[0]=$out' "$V2_CONFIG_PATH" > "${V2_CONFIG_PATH}.tmp" && mv "${V2_CONFIG_PATH}.tmp" "$V2_CONFIG_PATH"
-
-# Restart V2Ray
-# systemctl restart v2ray
-stop_daemon "V2Ray" $V2RAY_PID_FILE
-start_daemon "V2Ray" $V2RAY_PID_FILE $V2RAY_LOG "v2ray run -c $V2_CONFIG_PATH"
-
-
-echo "✅ V2Ray restarted with outbound mode: $MODE. Check your ip at https://www.showmyip.com/"
+echo "✅ Outbound mode: $MODE. Check your IP at https://www.showmyip.com/"

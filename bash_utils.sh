@@ -220,7 +220,7 @@ free_port() {
     local count=0
     while ss -tlnp | grep -q ":$port "; do
         sleep 1
-        ((count++))
+        count=$((count + 1))
         
         if [ $count -ge $max_wait ]; then
             echo "❌ Port $port still in use after ${max_wait}s"
@@ -286,7 +286,7 @@ find_cf_url(){
 
     HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$PUBLIC_URL" || true)
 
-    if [[ "$HTTP_CODE" =~ ^2|3|4 ]]; then
+    if [[ "$HTTP_CODE" =~ ^[234] ]]; then
         echo "✅ Cloudflared tunnel is reachable: HTTP $HTTP_CODE"
     else
         echo "⚠️  Cloudflared tunnel status: HTTP $HTTP_CODE"

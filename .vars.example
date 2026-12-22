@@ -4,3 +4,7 @@ export JSONBINV2RAYPATH=v2ray/aws
 export JSONBINAWSTTYDPATH=ttyd/aws
 export JSONBINOPENLISTDATAPATH=openlist/data.tar.gz
 export JSONBINOPENLISTPATH=openlist/share
+# Proxy protocol: vless | vmess | trojan
+export PROTOCOL=vless
+# Transport: ws | httpupgrade (Xray only)
+export TRANSPORT=ws

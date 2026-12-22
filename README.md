@@ -62,8 +62,15 @@ https://<JSONBINURL>/_forward/<JSONBINOPENLISTPATH>/<JSONBINV2RAYPATH>/urlsplit/
 ### v2ray on Ubuntu
 
 ```bash
-sudo -E bash ./setup_v2ray.sh 
+sudo -E bash ./setup_v2ray_vless.sh                  # VLESS + WebSocket (default, also run at boot)
+sudo -E bash ./setup_v2ray.sh                        # VMess + WebSocket
+sudo -E PROTOCOL=trojan bash ./setup_v2ray_vless.sh  # Trojan + WebSocket
 ```
+
+Set `PROTOCOL` (`vless`, `vmess`, `trojan`) and `TRANSPORT` (`ws`, `httpupgrade`) in `.vars` to choose what runs at boot.
+`httpupgrade` needs Xray and a client that supports it.
+
+The proxy runs as `nobody`, and clients cannot reach the server's own loopback, private network or cloud metadata addresses.
 
 ### tor on Ubuntu
 

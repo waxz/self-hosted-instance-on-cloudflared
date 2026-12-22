@@ -12,7 +12,7 @@ chmod +x *.sh
 cp ./*.sh /bin
 mkdir -p /opt/config
 cp *yml /opt/config
-cp .vars /opt/config
+install -m 600 .vars /opt/config/.vars
 
 
 chmod 644 ./cron_proxy_jobs

@@ -89,9 +89,9 @@ echo "[*] Configuring Tor exit node: $EXIT_NAME"
 
 #=== 3. Write Tor Config ===#
 cat <<EOF >/etc/tor/torrc
-SocksPort 0.0.0.0:9060
-ControlPort 0.0.0.0:9061
-CookieAuthentication 0
+SocksPort 127.0.0.1:9060
+ControlPort 127.0.0.1:9061
+CookieAuthentication 1
 ExcludeNodes {cn},{hk},{mo},{kp},{ir},{sy},{pk},{cu},{vn}
 EOF
 
